@@ -2,7 +2,7 @@
 
 # Release Manager Test Library
 # Shared functions, configuration, and test cases for release manager tests.
-# Sourced by test.sh and test-e2e.sh
+# Sourced by test.sh
 
 # Colors for output
 RED='\033[0;31m'
@@ -37,7 +37,6 @@ TEST_ARCH="amd64"
 
 # Test configuration - signed repository
 SIGNED_TEST_BUCKET="signed-test-packages"
-SIGNED_TEST_BUCKET_EXTERNAL_URL=""
 SIGNED_TEST_CODENAME="bookworm"
 SIGNED_TEST_ARCH="arm64"
 SIGNED_TEST_COMPONENT="test"
@@ -131,7 +130,9 @@ assert_package_exists() {
 presetup_tools() {
     if ! command -v aws &> /dev/null; then
         log_info "Installing awscli..."
-        pip install --user awscli || {
+        # Set here too, so the suite also runs on a machine that does not
+        # already export it. Older pip ignores the variable.
+        PIP_BREAK_SYSTEM_PACKAGES=1 pip install --user awscli || {
             log_error "Failed to install awscli. Please install manually."
             exit 1
         }
@@ -153,7 +154,7 @@ presetup_tools() {
             fi
         fi
 
-        local DEBS3_VERSION="0.11.7"
+        local DEBS3_VERSION="0.11.8"
         curl -sLO https://github.com/MinaProtocol/deb-s3/releases/download/${DEBS3_VERSION}/deb-s3-${DEBS3_VERSION}.gem
         gem install deb-s3-${DEBS3_VERSION}.gem
         rm -f deb-s3-${DEBS3_VERSION}.gem
@@ -302,14 +303,11 @@ bootstrap_test_environment() {
     # verification containers, which are siblings of the MinIO container on the
     # mock network, so they use the container-internal address.
     TEST_BUCKET_EXTERNAL_URL="${MOCK_REPO_INTERNAL_ENDPOINT}/${TEST_BUCKET}"
-    # Used by test-e2e.sh only.
-    # shellcheck disable=SC2034
-    SIGNED_TEST_BUCKET_EXTERNAL_URL="${MOCK_REPO_INTERNAL_ENDPOINT}/${SIGNED_TEST_BUCKET}"
     DEBIAN_SIGN_KEY="${MOCK_REPO_SIGN_KEY}"
 }
 
 ###############################################################################
-# Dry-run test functions (shared by both quick and e2e suites)
+# Dry-run test functions
 ###############################################################################
 
 # Test: Verify test packages exist in CI component
@@ -562,6 +560,80 @@ test_manager_publish_rosetta_generic() {
     fi
 }
 
+# Test: Test publish operation (dry-run) for the mina-automode docker image
+#
+# mina-automode carries a docker image whose name differs from the artifact
+# name: CI publishes it as mina-daemon-auto-hardfork (see get_docker_image_name
+# in manager.sh and Docker/Package.dhall). This test pins that mapping, and the
+# "<version>-<codename>-<network>" tag shape, so a rename cannot pass silently.
+test_manager_publish_mina_automode() {
+    log_info "========================================="
+    log_info "TEST: Test manager.sh publish mina-automode docker (dry-run)"
+    log_info "========================================="
+
+    local target_version="3.3.0-test-automode-${RANDOM_SUFFIX}"
+    local expected_image="mina-daemon-auto-hardfork:${target_version}-${TEST_CODENAME}-devnet"
+
+    if "${MANAGER_SCRIPT}" publish \
+        --buildkite-build-id "test_data" \
+        --source-version "3.3.0-test-automode" \
+        --target-version "${target_version}" \
+        --channel "${TEST_COMPONENT_TEST}" \
+        --artifacts "mina-automode" \
+        --networks "devnet" \
+        --codenames "${TEST_CODENAME}" \
+        --archs "${TEST_ARCH}" \
+        --debian-repo "${TEST_BUCKET}" \
+        --backend "${BACKEND}" \
+        --only-dockers \
+        --skip-cache-invalidation \
+        --dry-run 2>&1 | tee "${TEST_TEMP_DIR}/publish_mina_automode_dry_run.log"; then
+
+        if grep -q "${expected_image}" "${TEST_TEMP_DIR}/publish_mina_automode_dry_run.log"; then
+            assert_success "Manager publish mina-automode docker (dry-run)" 0
+        else
+            log_error "Expected docker image ${expected_image} in publish output"
+            assert_success "Manager publish mina-automode docker (dry-run)" 1
+        fi
+    else
+        assert_success "Manager publish mina-automode docker (dry-run)" 1
+    fi
+}
+
+# Test: Test promote operation (dry-run) for the mina-automode docker image
+test_manager_promote_mina_automode() {
+    log_info "========================================="
+    log_info "TEST: Test manager.sh promote mina-automode docker (dry-run)"
+    log_info "========================================="
+
+    local target_version="3.3.0-automode-${RANDOM_SUFFIX}"
+    local expected_image="mina-daemon-auto-hardfork:${target_version}-${TEST_CODENAME}-devnet"
+
+    if "${MANAGER_SCRIPT}" promote \
+        --source-version "3.3.0-alpha1-compatible-918b8c0" \
+        --target-version "${target_version}" \
+        --source-channel "${TEST_COMPONENT_CI}" \
+        --target-channel "${TEST_COMPONENT_TEST}" \
+        --artifacts "mina-automode" \
+        --networks "devnet" \
+        --codenames "${TEST_CODENAME}" \
+        --arch "${TEST_ARCH}" \
+        --debian-repo "${TEST_BUCKET}" \
+        --only-dockers \
+        --skip-cache-invalidation \
+        --dry-run 2>&1 | tee "${TEST_TEMP_DIR}/promote_mina_automode_dry_run.log"; then
+
+        if grep -q "${expected_image}" "${TEST_TEMP_DIR}/promote_mina_automode_dry_run.log"; then
+            assert_success "Manager promote mina-automode docker (dry-run)" 0
+        else
+            log_error "Expected docker image ${expected_image} in promote output"
+            assert_success "Manager promote mina-automode docker (dry-run)" 1
+        fi
+    else
+        assert_success "Manager promote mina-automode docker (dry-run)" 1
+    fi
+}
+
 # Test: Test publish with mixed artifacts including mina-config (dry-run)
 test_manager_publish_mixed_with_config() {
     log_info "========================================="
@@ -656,7 +728,9 @@ run_dry_run_tests() {
     test_manager_publish_mina_config
     test_manager_publish_mina_generic
     test_manager_publish_rosetta_generic
+    test_manager_publish_mina_automode
     test_manager_publish_mixed_with_config
     test_manager_promote_mina_config
+    test_manager_promote_mina_automode
     test_manager_unknown_artifact_rejected
 }
